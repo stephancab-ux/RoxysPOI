@@ -12,7 +12,7 @@
 import { openDB } from 'idb';
 
 const DB_NAME = 'roxys-travel-plan';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let _dbPromise = null;
 
@@ -29,6 +29,10 @@ export function db() {
         }
         if (oldVersion < 2) {
           database.createObjectStore('itinerary');
+        }
+        // Several trips side by side (client links and emailed files).
+        if (oldVersion < 3) {
+          database.createObjectStore('trips', { keyPath: 'id' });
         }
       },
     });

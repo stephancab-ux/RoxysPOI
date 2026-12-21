@@ -10,8 +10,12 @@ import './styles/map.css';
 import { BRAND, LANGUAGES } from './config.js';
 import { initTheme, getTheme, setTheme, logoForTheme } from './ui/theme.js';
 import { initI18n, setLang, getLang, t, applyTranslations, onLangChange } from './ui/i18n.js';
-import { el, clear, toast, openDrawer, pickFile } from './ui/components.js';
+import { el, clear, toast, openDrawer, pickFile, confirmDialog } from './ui/components.js';
 import { loadDataset, loadItinerary, getSetting, setSetting } from './data/db.js';
+import {
+  linkInAddress, fetchLink, saveLinkTrip, saveFileTrip, adoptOldPlan, refreshLinkTrips, listTrips, getTrip, putTrip, deleteTrip,
+  activeTrip, setActiveTrip, tripTitle,
+} from './data/trips.js';
 import { isExpired, categoryName, countryName, validateClientFile } from './data/schema.js';
 import { loadContent, getContent, pickLang, resolveText, resolveEmail } from './data/content.js';
 import { importTravelFile } from './data/clientFile.js';
@@ -84,7 +88,7 @@ function importButton() {
       btn.textContent = t('welcome.importing');
       const { ok, errors } = await importTravelFile(file);
       if (ok) {
-        await showFromStorage();
+        await adoptLoadedFile();
       } else {
         toast(errors[0] || t('welcome.badFile'), 'error');
         btn.disabled = false;
@@ -96,7 +100,7 @@ function importButton() {
 }
 
 // ---- Expiry lock -------------------------------------------------------------
-function renderLock(dataset) {
+function renderLock(dataset, trip, others = []) {
   const lang = getLang();
   const msg = resolveText('expiry', lang, dataset) || t('expiry.body');
   const email = resolveEmail(dataset) || t('expiry.contactLine');
@@ -115,15 +119,67 @@ function renderLock(dataset) {
     dates,
     el('p', { 'data-i18n': 'expiry.contact' }),
     el('p', { class: 'muted' }, [el('a', { class: 'popup__link', href: `mailto:${email}`, text: email })]),
-    el('button', { class: 'btn btn--ghost', 'data-i18n': 'settings.reimport', onclick: () => replaceFile() }),
+    ...otherTripButtons(trip, others),
+    el('button', { class: 'btn btn--ghost', 'data-i18n': 'trips.load', onclick: () => replaceFile() }),
   ].filter(Boolean));
   clear(root).append(view);
   applyTranslations(view);
 }
 
+/** Buttons to open the other trips on this phone (lock and "ended" screens). */
+function otherTripButtons(trip, others) {
+  return others
+    .filter((o) => o.id !== trip?.id)
+    .map((o) => el('button', { class: 'btn', text: `🗺 ${tripTitle(o, (c) => countryName(c, getLang()))}`, onclick: () => switchTrip(o.id) }));
+}
+
+// ---- A link that can't be shown -----------------------------------------------
+function renderLinkProblem(status, retry, trip = null, others = []) {
+  const email = resolveEmail(trip?.dataset) || t('expiry.contactLine');
+  const view = el('div', { class: 'lock', 'data-link-problem': status }, [
+    el('img', { class: 'lock__logo', src: logoForTheme(), alt: BRAND.name, 'data-logo': true }),
+    el('h1', { text: t(status === 'gone' ? 'link.gone' : status === 'offline' ? 'link.offline' : 'link.bad') }),
+    status === 'gone' ? el('p', { text: t('link.goneHint') }) : null,
+    status === 'gone' ? el('p', { class: 'muted' }, [el('a', { class: 'popup__link', href: `mailto:${email}`, text: email })]) : null,
+    status === 'offline' ? el('button', { class: 'btn btn--primary', text: t('link.retry'), onclick: retry }) : null,
+    ...otherTripButtons(trip, others),
+  ].filter(Boolean));
+  clear(root).append(view);
+}
+
+function renderLoading() {
+  clear(root).append(
+    el('div', { class: 'lock', 'data-link-loading': true }, [
+      el('img', { class: 'lock__logo', src: logoForTheme(), alt: BRAND.name, 'data-logo': true }),
+      el('p', { text: t('link.loading') }),
+    ])
+  );
+}
+
+// iPhone / Android: the tip to put the map on the Home Screen (once dismissed, gone).
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isAndroid = () => /Android/i.test(navigator.userAgent);
+const standalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
+async function installTip(trip) {
+  if (!trip || trip.source !== 'link' || standalone() || !(isIOS() || isAndroid())) return null;
+  if (await getSetting('installTipDismissed', false)) return null;
+  const tip = el('div', { class: 'install-tip', role: 'note', 'data-install-tip': true }, [
+    el('span', { text: t(isIOS() ? 'install.ios' : 'install.android') }),
+    el('button', {
+      class: 'btn btn--sm',
+      text: t('common.dismiss'),
+      onclick: async () => {
+        await setSetting('installTipDismissed', true);
+        tip.remove();
+      },
+    }),
+  ]);
+  return tip;
+}
+
 // ---- Map view ----------------------------------------------------------------
 // Either layer is optional: a traveler may import places, an itinerary, or both.
-function renderMap(dataset, itinerary) {
+function renderMap(dataset, itinerary, trip = null) {
   const hasPlaces = !!(dataset && Array.isArray(dataset.points));
   const points = hasPlaces ? dataset.points : [];
 
@@ -182,11 +238,13 @@ function renderMap(dataset, itinerary) {
   // ---- Travel Guide PDF button ----
   // The guide rides on the dataset (embedded base64 PDF or a hosted link); show a
   // FAB that opens it in the device's PDF viewer / a new tab.
-  if (dataset && dataset.guide && (dataset.guide.dataUri || dataset.guide.url)) {
-    const guideBtn = el('button', { class: 'fab', title: t('guide.open'), 'aria-label': t('guide.open'), text: '📕' });
-    guideBtn.addEventListener('click', () => openGuide(dataset.guide));
+  const guide = guideOf(dataset, trip);
+  if (guide) {
+    const guideBtn = el('button', { class: 'fab', title: t('guide.open'), 'aria-label': t('guide.open'), text: '📕', 'data-guide-fab': true });
+    guideBtn.addEventListener('click', () => openGuide(guide));
     fabStack.append(guideBtn);
   }
+  installTip(trip).then((tip) => tip && root.append(tip));
 
   // ---- Places layer (clusters + filters + pills + search) ----
   if (hasPlaces) {
@@ -251,7 +309,7 @@ function renderMap(dataset, itinerary) {
     filtersBtn.addEventListener('click', () => openDrawer({ title: t('filters.title'), body: filters.buildFilterPanel() }));
   }
 
-  settingsBtn.addEventListener('click', () => openSettings(dataset, itinerary, baseLayers));
+  settingsBtn.addEventListener('click', () => openSettings(dataset, itinerary, baseLayers, trip));
 
   // fit to everything we have (places + itinerary)
   const fitPts = points.map((p) => ({ lat: p.lat, lng: p.lng }));
@@ -266,7 +324,7 @@ function renderMap(dataset, itinerary) {
 }
 
 // ---- Settings drawer ---------------------------------------------------------
-async function openSettings(dataset, itinerary, baseLayers) {
+async function openSettings(dataset, itinerary, baseLayers, trip = null) {
   const hasPlaces = !!(dataset && Array.isArray(dataset.points));
   const bodyWrap = el('div', {});
 
@@ -305,20 +363,65 @@ async function openSettings(dataset, itinerary, baseLayers) {
     // Offline maps
     body.append(await buildOfflineSection(dataset || { points: [], client: '' }, baseLayers));
 
-    // Your travel plan — one document now (recommendation list and/or route).
-    // Importing a new file REPLACES whatever is loaded (see importTravelFile).
+    // Your trips on this phone: one is shown; a file adds one (the same file replaces it).
+    const trips = await listTrips();
+    const tripRows = [el('h3', { 'data-i18n': 'trips.title' })];
+    for (const o of trips) {
+      const name = tripTitle(o, (c) => countryName(c, getLang()));
+      const until = o.dataset?.validUntil ? ` · ${t('trips.until', { date: o.dataset.validUntil })}` : '';
+      tripRows.push(
+        el('div', { class: 'row trip-row', 'data-trip-row': o.id }, [
+          el('label', { class: 'check', style: { flex: 1 } }, [
+            el('input', { type: 'radio', name: 'trip', checked: o.id === trip?.id, onchange: () => switchTrip(o.id) }),
+            el('span', { text: `${name}${until}` }),
+          ]),
+          el('button', {
+            class: 'btn btn--sm btn--ghost',
+            text: t('trips.remove'),
+            onclick: async () => {
+              if (!(await confirmDialog(t('trips.removeConfirm', { name }), { danger: true }))) return;
+              await deleteTrip(o.id);
+              location.hash = '';
+              location.reload();
+            },
+          }),
+        ])
+      );
+    }
+    tripRows.push(el('button', { class: 'btn btn--ghost', 'data-i18n': 'trips.load', onclick: () => replaceFile() }));
+    body.append(el('div', { class: 'section', 'data-trips': true }, tripRows));
+
+    // The travel guide PDF the client adds: kept on this phone only.
+    if (trip) {
+      const own = trip.guide && trip.guide.blob;
+      const guideRows = [
+        el('h3', { 'data-i18n': 'settings.guide' }),
+        own || guideOf(dataset, trip) ? el('button', { class: 'btn btn--ghost', text: `📕 ${t('guide.open')}`, onclick: () => openGuide(guideOf(dataset, trip)) }) : null,
+        el('p', { class: 'muted', text: t('guide.addHint') }),
+        el('button', { class: 'btn', 'data-add-guide': true, text: t(own ? 'guide.replace' : 'guide.add'), onclick: () => addGuide(trip) }),
+        own
+          ? el('button', {
+              class: 'btn btn--ghost',
+              text: t('guide.remove'),
+              onclick: async () => {
+                await putTrip({ ...(await getTrip(trip.id)), guide: null });
+                location.reload();
+              },
+            })
+          : null,
+      ].filter(Boolean);
+      body.append(el('div', { class: 'section', 'data-guide-section': true }, guideRows));
+    }
+
+    // Your travel plan — the trip shown (recommendation list and/or route).
     const planRows = [el('h3', { 'data-i18n': 'settings.plan' })];
     if (hasPlaces) {
-      planRows.push(el('div', { class: 'row' }, [el('span', { class: 'muted', text: `${t('settings.client')}: ${dataset.client || '—'}` })]));
+      planRows.push(el('div', { class: 'row' }, [el('span', { class: 'muted', text: dataset.client ? `${t('settings.client')}: ${dataset.client}` : t('trips.placesFor', { countries: tripTitle(trip || { dataset }, (c) => countryName(c, getLang())) }) })]));
       if (dataset.validUntil) planRows.push(el('div', { class: 'row' }, [el('span', { class: 'muted', text: `${t('settings.validUntil')}: ${dataset.validUntil}` })]));
     }
     if (itinerary) {
       planRows.push(el('div', { class: 'row' }, [el('span', { class: 'muted', text: `${t('settings.route')}: ${itinerary.title || '—'} · ${t('settings.stops', { n: (itinerary.stops || []).length })}` })]));
     }
-    if (dataset && dataset.guide && (dataset.guide.dataUri || dataset.guide.url)) {
-      planRows.push(el('button', { class: 'btn btn--ghost', text: `📕 ${t('settings.guide')}`, onclick: () => openGuide(dataset.guide) }));
-    }
-    planRows.push(el('button', { class: 'btn btn--ghost', 'data-i18n': 'settings.replacePlan', onclick: () => replaceFile() }));
     body.append(el('div', { class: 'section' }, planRows));
 
     // Disclaimer (re-readable) at the bottom — resolved in the current language.
@@ -346,13 +449,53 @@ async function openSettings(dataset, itinerary, baseLayers) {
   applyTranslations(ctrl.drawer);
 }
 
-// ---- Replace / re-import files -----------------------------------------------
+// ---- Files and trips -----------------------------------------------------------
+/** What importTravelFile just stored: a trip of its own, shown. */
+async function adoptLoadedFile() {
+  const [dataset, itinerary] = await Promise.all([loadDataset(), loadItinerary()]);
+  const hasPlaces = dataset && Array.isArray(dataset.points);
+  const trip = await saveFileTrip(hasPlaces ? dataset : null, itinerary || null);
+  await setActiveTrip(trip.id);
+  history.replaceState(null, '', location.pathname + location.search);
+  await showActive();
+}
+
 async function replaceFile() {
   const file = await pickFile('.json,application/json');
   if (!file) return;
   const { ok, errors } = await importTravelFile(file);
-  if (ok) location.reload();
-  else toast(errors[0] || t('welcome.badFile'), 'error');
+  if (ok) {
+    document.querySelector('.drawer-backdrop')?.click();
+    await adoptLoadedFile();
+  } else toast(errors[0] || t('welcome.badFile'), 'error');
+}
+
+/** Show another trip; the address follows (a link trip keeps its link, for the Home Screen). */
+async function switchTrip(id) {
+  const trip = await getTrip(id);
+  if (!trip) return;
+  await setActiveTrip(id);
+  const hash = trip.source === 'link' ? `#t=${trip.file}.${trip.key}` : '';
+  history.replaceState(null, '', location.pathname + location.search + hash);
+  location.reload();
+}
+
+/** The travel guide: the PDF the client added on this phone, else the emailed file's. */
+function guideOf(dataset, trip) {
+  if (trip && trip.guide && trip.guide.blob) return { name: trip.guide.name, blob: trip.guide.blob };
+  if (dataset && dataset.guide && (dataset.guide.dataUri || dataset.guide.url)) return dataset.guide;
+  return null;
+}
+
+async function addGuide(trip) {
+  const file = await pickFile('application/pdf,.pdf');
+  if (!file) return;
+  const head = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+  if (String.fromCharCode(...head) !== '%PDF-') return toast(t('guide.notPdf'), 'error');
+  const blob = new Blob([await file.arrayBuffer()], { type: 'application/pdf' });
+  await putTrip({ ...(await getTrip(trip.id)), guide: { name: file.name, blob } });
+  toast(t('guide.added'), 'ok');
+  setTimeout(() => location.reload(), 900);
 }
 
 function escapeHtml(s) {
@@ -364,6 +507,12 @@ function escapeHtml(s) {
 // network), so embedded guides open offline.
 function openGuide(guide) {
   if (!guide) return;
+  if (guide.blob) {
+    const url = URL.createObjectURL(guide.blob);
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return;
+  }
   if (guide.url) return void window.open(guide.url, '_blank', 'noopener');
   if (!guide.dataUri) return;
   fetch(guide.dataUri)
@@ -379,10 +528,10 @@ function openGuide(guide) {
 // ---- Disclaimer gate ---------------------------------------------------------
 // A token that changes whenever a new/updated file is imported, so the traveler
 // re-accepts per imported file.
-const disclaimerToken = (d) => `${d.client || ''}|${d.validFrom || ''}|${d.validUntil || ''}`;
+const disclaimerToken = (d, trip) => (trip ? `${trip.id}|${d.validUntil || ''}` : `${d.client || ''}|${d.validFrom || ''}|${d.validUntil || ''}`);
 const paragraphsHtml = (text) => text.split(/\n{2,}/).map((p) => `<p>${escapeHtml(p.trim()).replace(/\n/g, '<br>')}</p>`).join('');
 
-function renderDisclaimer(dataset, itinerary) {
+function renderDisclaimer(dataset, itinerary, trip) {
   const text = resolveText('disclaimer', getLang(), dataset);
   const scroll = el('div', { class: 'disclaimer__scroll' });
   scroll.innerHTML = paragraphsHtml(text);
@@ -394,8 +543,10 @@ function renderDisclaimer(dataset, itinerary) {
       class: 'btn btn--primary',
       'data-i18n': 'disclaimer.accept',
       onclick: async () => {
-        await setSetting('disclaimer.acceptedToken', disclaimerToken(dataset));
-        renderMap(dataset, itinerary);
+        // Each trip's acceptance is kept, so switching trips doesn't ask again.
+        const tokens = await getSetting('disclaimer.acceptedTokens', []);
+        await setSetting('disclaimer.acceptedTokens', [...new Set([...tokens, disclaimerToken(dataset, trip)])].slice(-50));
+        renderMap(dataset, itinerary, trip);
       },
     }),
   ]);
@@ -404,27 +555,63 @@ function renderDisclaimer(dataset, itinerary) {
 }
 
 // ---- Route -------------------------------------------------------------------
-async function startMap(dataset, itinerary) {
+async function startMap(dataset, itinerary, trip = null) {
   if (dataset && isExpired(dataset.validUntil)) {
-    renderLock(dataset);
+    renderLock(dataset, trip, await listTrips());
+    return;
+  }
+  if (trip && trip.gone) {
+    renderLinkProblem('gone', null, trip, await listTrips());
     return;
   }
   if (dataset && resolveText('disclaimer', getLang(), dataset)) {
-    const accepted = await getSetting('disclaimer.acceptedToken', '');
-    if (accepted !== disclaimerToken(dataset)) {
-      renderDisclaimer(dataset, itinerary);
+    const token = disclaimerToken(dataset, trip);
+    const accepted = (await getSetting('disclaimer.acceptedToken', '')) === token || (await getSetting('disclaimer.acceptedTokens', [])).includes(token);
+    if (!accepted) {
+      renderDisclaimer(dataset, itinerary, trip);
       return;
     }
   }
-  renderMap(dataset, itinerary);
+  renderMap(dataset, itinerary, trip);
 }
 
-/** Load whatever the traveler has imported (places and/or itinerary) and show it. */
-async function showFromStorage() {
-  const [dataset, itinerary] = await Promise.all([loadDataset(), loadItinerary()]);
-  const hasPlaces = dataset && Array.isArray(dataset.points);
-  if (hasPlaces || itinerary) await startMap(hasPlaces ? dataset : null, itinerary || null);
+/** Show the trip chosen on this phone (or the welcome screen). */
+async function showActive() {
+  const trip = await activeTrip();
+  if (!trip) return renderWelcome();
+  const hasPlaces = trip.dataset && Array.isArray(trip.dataset.points);
+  if (hasPlaces || trip.itinerary) await startMap(hasPlaces ? trip.dataset : null, trip.itinerary || null, trip);
   else renderWelcome();
+}
+
+/** Opened with a client link: fetched (first time) or shown from this phone. */
+async function openLink(link) {
+  // The Home Screen keeps this address (with the link) when there is no app manifest.
+  document.querySelector('link[rel="manifest"]')?.remove();
+  const id = `link-${link.file}`;
+  const here = await getTrip(id);
+  if (here) {
+    await setActiveTrip(id);
+    await showActive();
+    return;
+  }
+  renderLoading();
+  const r = await fetchLink(link);
+  if (r.status !== 'ok') return renderLinkProblem(r.status, () => openLink(link), null, await listTrips());
+  await saveLinkTrip(link, r.dataset);
+  await setActiveTrip(id);
+  await showActive();
+}
+
+/** Online: the link trips are fetched again; the one shown is redrawn if it changed. */
+async function refreshInBackground() {
+  if (navigator.onLine === false) return;
+  const changed = await refreshLinkTrips().catch(() => []);
+  const shown = await activeTrip();
+  if (shown && changed.includes(shown.id)) {
+    if (!document.querySelector('.drawer, .modal-backdrop')) await showActive();
+    if (!shown.gone) toast(t('link.updated'), 'ok', 4500);
+  }
 }
 
 // ---- Embed mode (website iframe: data passed in the URL fragment) ------------
@@ -456,7 +643,17 @@ async function main() {
     renderMap(embed, itin && itin.ok ? itin.data : null); // embedded map: skip welcome/import and the expiry lock
     return;
   }
-  await showFromStorage();
+  await adoptOldPlan();
+  const link = linkInAddress();
+  if (link) await openLink(link);
+  else await showActive();
+  refreshInBackground();
+  // A second link opened in the same page (only the part after # changes, as in the
+  // Home Screen app): start again with it, so it is added beside the trips already here.
+  window.addEventListener('hashchange', () => {
+    const next = linkInAddress();
+    if (next && next.file !== link?.file) location.reload();
+  });
 }
 
 main();

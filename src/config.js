@@ -13,6 +13,18 @@ export const BASE_URL = import.meta.env.BASE_URL;
  */
 export const CLIENT_APP_URL = 'https://stephancab-ux.github.io/RoxysPOI/';
 
+/**
+ * Where the files of client links are kept, tried in this order (a link names
+ * only the file and its key). A move of the files (for example to Cloudflare)
+ * adds its address here, in front; links already sent keep working. A test
+ * build names its own with VITE_TRIP_STORES (comma-separated).
+ */
+export const TRIP_STORES = (import.meta.env.VITE_TRIP_STORES || 'https://raw.githubusercontent.com/stephancab-ux/RoxysPOI-trips/main/t/')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean)
+  .map((s) => (s.endsWith('/') ? s : `${s}/`));
+
 /** True when running inside the Tauri desktop shell (admin desktop app). */
 export const isDesktop = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 

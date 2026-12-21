@@ -44,7 +44,11 @@ export default defineConfig(({ mode }) => {
       : [
           VitePWA({
             registerType: 'autoUpdate',
-            includeAssets: ['assets/favicon.png', 'assets/logo-black.png', 'assets/logo-white.png'],
+            // Every file is listed once, by the glob below. (Listing the logos and icons
+            // here as well put them in the offline list twice, and Workbox then stopped
+            // before storing anything: the app did not open without internet.)
+            includeAssets: [],
+            includeManifestIcons: false,
             manifest: {
               name: 'Roxys Travel Plan',
               short_name: 'Roxys',
@@ -69,6 +73,9 @@ export default defineConfig(({ mode }) => {
               globIgnores: ['**/data/packs/**', '**/data/ne_countries.json'],
               maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
               navigateFallback: null,
+              // Only files whose name carries Vite's content code never change; the
+              // others (logos, icons, texts) get a revision so an update reaches phones.
+              dontCacheBustURLsMatching: /-[A-Za-z0-9_-]{8}\.(js|css)$/,
               runtimeCaching: [
                 {
                   // OpenFreeMap vector basemap — PASSIVE cache of what was viewed.
