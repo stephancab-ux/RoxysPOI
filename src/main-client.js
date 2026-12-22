@@ -568,7 +568,9 @@ async function startMap(dataset, itinerary, trip = null) {
   }
   if (dataset && resolveText('disclaimer', getLang(), dataset)) {
     const token = disclaimerToken(dataset, trip);
-    const accepted = (await getSetting('disclaimer.acceptedToken', '')) === token || (await getSetting('disclaimer.acceptedTokens', [])).includes(token);
+    // A file accepted in an older version of the app (its token had no trip) stays accepted.
+    const before = await getSetting('disclaimer.acceptedToken', '');
+    const accepted = (trip?.source === 'file' && before === disclaimerToken(dataset, null)) || (await getSetting('disclaimer.acceptedTokens', [])).includes(token);
     if (!accepted) {
       renderDisclaimer(dataset, itinerary, trip);
       return;
