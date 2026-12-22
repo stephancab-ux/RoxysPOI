@@ -4,7 +4,7 @@
 // category is enabled AND its country is enabled.
 // =============================================================================
 
-import { countriesOf, categoryName, countryName } from '../data/schema.js';
+import { countriesOf, categoryName, countryName, noteText } from '../data/schema.js';
 import { el } from '../ui/components.js';
 import { t, getLang } from '../ui/i18n.js';
 
@@ -32,7 +32,7 @@ export function createFilters(dataset) {
       if (!state.cats.has(p.categoryId)) return false;
       // "All countries" also includes untagged points; narrowing filters precisely.
       if (!everyCountry && !state.countries.has(p.country)) return false;
-      if (q && !p.name.toLowerCase().includes(q) && !(p.note || '').toLowerCase().includes(q)) return false;
+      if (q && !p.name.toLowerCase().includes(q) && !noteText(p, getLang()).toLowerCase().includes(q)) return false;
       return true;
     });
   }

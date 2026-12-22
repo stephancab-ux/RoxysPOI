@@ -7,6 +7,7 @@ import { BASE_URL, DEFAULT_LANGUAGE, LANGUAGES } from '../config.js';
 import { setCountryNames } from '../data/schema.js';
 
 const KEY = 'roxys.lang';
+const CHOSEN = 'roxys.lang.chosen'; // the client picked a language in the app
 const cache = new Map(); // lang -> dict
 let current = DEFAULT_LANGUAGE;
 let dict = {};
@@ -67,6 +68,18 @@ export async function setLang(lang) {
   document.documentElement.setAttribute('lang', lang);
   applyTranslations(document);
   listeners.forEach((fn) => fn(lang));
+}
+
+/** The client picks a language: it stays, whatever trip is opened later. */
+export async function chooseLang(lang) {
+  localStorage.setItem(CHOSEN, '1');
+  await setLang(lang);
+}
+
+/** The language a trip was made in: used until the client picks one. */
+export async function suggestLang(lang) {
+  if (localStorage.getItem(CHOSEN) || !LANGUAGES.some((l) => l.code === lang) || lang === current) return;
+  await setLang(lang);
 }
 
 // Country names live in a single bundled table carrying every language, so we

@@ -6,7 +6,7 @@
 import L from 'leaflet';
 import { el } from '../ui/components.js';
 import { t, getLang } from '../ui/i18n.js';
-import { categoryName } from '../data/schema.js';
+import { categoryName, noteText } from '../data/schema.js';
 
 /** A divIcon styled as a colored pin with the category emoji centered. */
 export function pinIcon(category) {
@@ -21,8 +21,23 @@ export function pinIcon(category) {
   });
 }
 
+/** A note as text; its **bold**, *italic*, "### headings" and "* lists" are shown as such (built as nodes, never as HTML). */
+export function noteNodes(text) {
+  return text
+    .replace(/^#{1,6}\s+(.+?)\s*$/gm, (_, h) => `**${h.replace(/\*\*/g, '')}**`)
+    .replace(/^[*-]\s+/gm, '• ')
+    .split(/(\*\*[^\n]+?\*\*|\*[^*\s][^*\n]*\*)/)
+    .filter(Boolean)
+    .map((part) => {
+      const bold = /^\*\*(.+)\*\*$/.exec(part);
+      if (bold) return el('strong', { text: bold[1] });
+      const italic = /^\*([^*]+)\*$/.exec(part);
+      return italic ? el('em', { text: italic[1] }) : part;
+    });
+}
+
 /** Build the popup content node (rebuilt on open, so it follows the language). */
-function popupContent(poi, category) {
+export function popupContent(poi, category) {
   const children = [
     el('div', { class: 'popup__title', text: poi.name }),
     category &&
@@ -31,9 +46,8 @@ function popupContent(poi, category) {
         el('span', { text: categoryName(category, getLang()) }),
       ]),
   ];
-  if (poi.note) {
-    children.push(el('div', { class: 'popup__note', text: poi.note }));
-  }
+  const note = noteText(poi, getLang());
+  if (note) children.push(el('div', { class: 'popup__note' }, noteNodes(note)));
   if (poi.googleUrl) {
     children.push(
       el(
@@ -51,6 +65,16 @@ function popupContent(poi, category) {
   return el('div', { class: 'popup' }, children.filter(Boolean));
 }
 
+/** A place's box: a long text scrolls inside it instead of running off the screen,
+ *  and the map moves so that the box stays clear of the bars at the top and bottom. */
+export const popupOptions = () => ({
+  closeButton: true,
+  maxWidth: 280,
+  maxHeight: Math.max(200, Math.round(window.innerHeight * 0.5)),
+  autoPanPaddingTopLeft: [12, 72],
+  autoPanPaddingBottomRight: [12, 76],
+});
+
 /** Create a Leaflet marker for a POI. `getCategory(id)` resolves its category. */
 export function poiToMarker(poi, getCategory) {
   const category = getCategory(poi.categoryId);
@@ -61,9 +85,6 @@ export function poiToMarker(poi, getCategory) {
   });
   marker.poi = poi;
   // Function form → popup is built fresh each open (picks up current language).
-  marker.bindPopup(() => popupContent(poi, getCategory(poi.categoryId)), {
-    closeButton: true,
-    maxWidth: 280,
-  });
+  marker.bindPopup(() => popupContent(poi, getCategory(poi.categoryId)), popupOptions());
   return marker;
 }

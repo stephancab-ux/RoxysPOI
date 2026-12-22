@@ -91,6 +91,19 @@ export function countryName(name, lang = 'en') {
   return (tr && tr[lang]) || name;
 }
 
+/** The notes per language ({ en, fr, de }), only the written ones; null if none. */
+function cleanNotes(n) {
+  if (!n || typeof n !== 'object') return null;
+  const out = {};
+  for (const l of ['en', 'fr', 'de']) if (typeof n[l] === 'string' && n[l].trim()) out[l] = n[l].trim();
+  return Object.keys(out).length ? out : null;
+}
+
+/** A place's note in the language the app is shown in; else English; else what there is. */
+export function noteText(p, lang = 'en') {
+  return p?.notes?.[lang] || p?.notes?.en || p?.note || '';
+}
+
 /** Coerce loose input into a clean POI. Returns null if unusable (no name). */
 export function normalizePOI(p) {
   const name = String(p.name ?? '').trim();
@@ -101,6 +114,7 @@ export function normalizePOI(p) {
     id: p.id || genId('poi'),
     name,
     note: p.note ? String(p.note).trim() : null,
+    ...(cleanNotes(p.notes) ? { notes: cleanNotes(p.notes) } : {}),
     googleUrl: p.googleUrl ? String(p.googleUrl).trim() : '',
     lat: isFiniteNum(lat) ? lat : null,
     lng: isFiniteNum(lng) ? lng : null,
@@ -150,6 +164,8 @@ export function validateClientFile(obj) {
   const points = obj.points.map(normalizePOI).filter(Boolean).filter(hasCoords);
   const data = {
     client: String(obj.client ?? '').trim(),
+    // The language the agency made it in (the app starts in it).
+    language: typeof obj.language === 'string' ? obj.language : '',
     validFrom: obj.validFrom || '',
     validUntil: obj.validUntil || '',
     categories,

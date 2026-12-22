@@ -123,6 +123,7 @@
 .popup__note {
   margin: 0.4rem 0 0.6rem;
   line-height: 1.45;
+  white-space: pre-line; /* paragraphs of a longer note */
 }
 .popup__link {
   display: inline-flex;
@@ -233,4 +234,9 @@
   font-size: 0.82rem;
   box-shadow: var(--shadow);
   color: var(--text-muted);
+}
+
+/* A long text scrolls: room for the scroll bar beside it. */
+.leaflet-popup-scrolled .popup {
+  padding-right: 12px;
 }

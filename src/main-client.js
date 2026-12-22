@@ -7,23 +7,24 @@ import './styles/tokens.css';
 import './styles/app.css';
 import './styles/map.css';
 
+import L from 'leaflet';
 import { BRAND, LANGUAGES } from './config.js';
 import { initTheme, getTheme, setTheme, logoForTheme } from './ui/theme.js';
-import { initI18n, setLang, getLang, t, applyTranslations, onLangChange } from './ui/i18n.js';
+import { initI18n, chooseLang, suggestLang, getLang, t, applyTranslations, onLangChange } from './ui/i18n.js';
 import { el, clear, toast, openDrawer, pickFile, confirmDialog } from './ui/components.js';
 import { loadDataset, loadItinerary, getSetting, setSetting } from './data/db.js';
 import {
   linkInAddress, fetchLink, saveLinkTrip, saveFileTrip, adoptOldPlan, refreshLinkTrips, listTrips, getTrip, putTrip, deleteTrip,
   activeTrip, setActiveTrip, tripTitle,
 } from './data/trips.js';
-import { isExpired, categoryName, countryName, validateClientFile } from './data/schema.js';
+import { isExpired, noteText, countryName, validateClientFile } from './data/schema.js';
 import { loadContent, getContent, pickLang, resolveText, resolveEmail } from './data/content.js';
 import { importTravelFile } from './data/clientFile.js';
 import { itineraryPoints, validateItinerary } from './data/itinerary.js';
 import { createMap, createLocator, fitToPoints } from './map/mapCore.js';
 import { BaseLayers } from './map/baseLayers.js';
 import { createClusterGroup } from './map/clusters.js';
-import { poiToMarker } from './map/markers.js';
+import { poiToMarker, popupContent, popupOptions } from './map/markers.js';
 import { createItineraryLayer } from './map/itineraryLayer.js';
 import { createFilters } from './filters/filters.js';
 import { buildOfflineSection, hydratePacks } from './offline/packs.js';
@@ -52,7 +53,7 @@ function renderWelcome() {
         text: l.label,
         'aria-pressed': getLang() === l.code ? 'true' : 'false',
         onclick: async () => {
-          await setLang(l.code);
+          await chooseLang(l.code);
           renderWelcome(); // re-render so the intro text follows the new language
         },
       })
@@ -164,9 +165,10 @@ async function installTip(trip) {
   if (!trip || trip.source !== 'link' || standalone() || !(isIOS() || isAndroid())) return null;
   if (await getSetting('installTipDismissed', false)) return null;
   const tip = el('div', { class: 'install-tip', role: 'note', 'data-install-tip': true }, [
-    el('span', { text: t(isIOS() ? 'install.ios' : 'install.android') }),
+    el('span', { 'data-i18n': isIOS() ? 'install.ios' : 'install.android', text: t(isIOS() ? 'install.ios' : 'install.android') }),
     el('button', {
       class: 'btn btn--sm',
+      'data-i18n': 'common.dismiss',
       text: t('common.dismiss'),
       onclick: async () => {
         await setSetting('installTipDismissed', true);
@@ -265,26 +267,25 @@ function renderMap(dataset, itinerary, trip = null) {
       const fresh = filters.buildCategoryBar();
       pillBar.replaceWith(fresh);
       pillBar = fresh;
+      // An open place follows the language too.
+      map.eachLayer((l) => l instanceof L.Popup && l.update());
     });
 
     const goToPoint = (p) => {
       results.classList.add('hidden');
       searchInput.value = '';
-      map.flyTo([p.lat, p.lng], Math.max(map.getZoom(), 15));
       const cat = filters.getCategory(p.categoryId);
-      const html = [
-        `<div class="popup__title">${escapeHtml(p.name)}</div>`,
-        cat ? `<div class="popup__cat">${cat.emoji} ${escapeHtml(categoryName(cat, getLang()))}</div>` : '',
-        p.note ? `<div class="popup__note">${escapeHtml(p.note)}</div>` : '',
-        p.googleUrl ? `<a class="popup__link" href="${encodeURI(p.googleUrl)}" target="_blank" rel="noopener noreferrer">📍 ${escapeHtml(t('popup.openGoogle'))}</a>` : '',
-      ].join('');
-      map.openPopup(html, [p.lat, p.lng], { maxWidth: 280 });
+      map.closePopup();
+      map.stop(); // a movement still under way would count as "arrived"
+      // Opened when the map has arrived: only then does it make room below the top bar.
+      map.once('moveend', () => map.openPopup(() => popupContent(p, cat), [p.lat, p.lng], popupOptions()));
+      map.flyTo([p.lat, p.lng], Math.max(map.getZoom(), 15));
     };
 
     const runSearch = () => {
       const q = searchInput.value.trim().toLowerCase();
       if (!q) return results.classList.add('hidden');
-      const matches = points.filter((p) => p.name.toLowerCase().includes(q) || (p.note || '').toLowerCase().includes(q)).slice(0, 12);
+      const matches = points.filter((p) => p.name.toLowerCase().includes(q) || noteText(p, getLang()).toLowerCase().includes(q)).slice(0, 12);
       clear(results);
       if (matches.length === 0) {
         results.append(el('button', { class: 'muted', text: t('map.search.none'), disabled: true }));
@@ -351,7 +352,7 @@ async function openSettings(dataset, itinerary, baseLayers, trip = null) {
       'div',
       { class: 'segmented' },
       LANGUAGES.map((l) =>
-        el('button', { text: l.label, 'aria-pressed': getLang() === l.code ? 'true' : 'false', onclick: () => setLang(l.code) })
+        el('button', { text: l.label, 'aria-pressed': getLang() === l.code ? 'true' : 'false', onclick: () => chooseLang(l.code) })
       )
     );
 
@@ -456,6 +457,7 @@ async function adoptLoadedFile() {
   const hasPlaces = dataset && Array.isArray(dataset.points);
   const trip = await saveFileTrip(hasPlaces ? dataset : null, itinerary || null);
   await setActiveTrip(trip.id);
+  await suggestLang(dataset?.language);
   history.replaceState(null, '', location.pathname + location.search);
   await showActive();
 }
@@ -600,6 +602,7 @@ async function openLink(link) {
   if (r.status !== 'ok') return renderLinkProblem(r.status, () => openLink(link), null, await listTrips());
   await saveLinkTrip(link, r.dataset);
   await setActiveTrip(id);
+  await suggestLang(r.dataset.language);
   await showActive();
 }
 
