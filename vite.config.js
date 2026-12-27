@@ -2,6 +2,7 @@ import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import { renameSync, existsSync } from 'node:fs';
 import { VitePWA } from 'vite-plugin-pwa';
+import { MANIFEST } from './src/pwaManifest.js';
 
 // Two build targets share one codebase:
 //   • web (default)  → the public CLIENT viewer, served from GitHub Pages at
@@ -25,12 +26,30 @@ function emitAdminAsIndex(outDir) {
   };
 }
 
+// The page must not link the manifest itself: on an iPhone the Home Screen icon
+// would then start at the manifest's address and lose the client's link, whatever
+// the page does afterwards. main-client.js links it (linkManifest). This takes out
+// the link the PWA plugin puts into index.html.
+function noManifestLink() {
+  return {
+    name: 'no-manifest-link',
+    apply: 'build',
+    enforce: 'post',
+    transformIndexHtml: {
+      order: 'post',
+      handler: (html) => html.replace(/[ \t]*<link rel="manifest"[^>]*>\r?\n?/g, ''),
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const isDesktop = mode === 'desktop';
   const outDir = isDesktop ? 'dist-desktop' : 'dist';
 
   return {
     base: isDesktop ? './' : BASE,
+    // The day of the build, for the small support line on the welcome screen.
+    define: { __APP_BUILD__: JSON.stringify(new Date().toISOString().slice(0, 10)) },
     build: {
       target: 'es2020',
       outDir,
@@ -49,23 +68,8 @@ export default defineConfig(({ mode }) => {
             // before storing anything: the app did not open without internet.)
             includeAssets: [],
             includeManifestIcons: false,
-            manifest: {
-              name: 'Roxys Travel Plan',
-              short_name: 'Roxys',
-              description: 'Your expert for unique adventure — curated travel points of interest, offline.',
-              lang: 'en',
-              start_url: '.',
-              scope: '.',
-              display: 'standalone',
-              orientation: 'portrait',
-              background_color: '#101010',
-              theme_color: '#B8902F',
-              icons: [
-                { src: 'assets/pwa-192.png', sizes: '192x192', type: 'image/png' },
-                { src: 'assets/pwa-512.png', sizes: '512x512', type: 'image/png' },
-                { src: 'assets/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
-              ],
-            },
+            // One manifest for the build and for the page (src/pwaManifest.js).
+            manifest: MANIFEST,
             workbox: {
               // Precache the client shell. The admin and the agency master.json are
               // no longer part of the public build, so they are never cached here.
@@ -101,6 +105,7 @@ export default defineConfig(({ mode }) => {
             },
             devOptions: { enabled: false },
           }),
+          noManifestLink(),
         ],
   };
 });

@@ -119,6 +119,48 @@ label {
   width: min(420px, 100%);
   margin-top: 0.5rem;
 }
+/* Welcome: the link from the email, pasted (the button, or the box where the phone asks for it). */
+.welcome__manual {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  text-align: left;
+}
+.welcome__manual p {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+.welcome__manual-row {
+  display: flex;
+  gap: 0.5rem;
+}
+.welcome__manual-row input {
+  flex: 1;
+  min-width: 0;
+}
+.welcome__file {
+  align-self: center;
+  background: none;
+  border: 0;
+  padding: 0.5rem 0.75rem;
+  min-height: 44px;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.welcome__file:disabled {
+  opacity: 0.6;
+}
+.app-version {
+  margin: 0.5rem 0 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  text-align: center;
+  opacity: 0.8;
+}
 .lang-row {
   display: flex;
   gap: 0.5rem;

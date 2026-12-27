@@ -8,13 +8,13 @@ import './styles/app.css';
 import './styles/map.css';
 
 import L from 'leaflet';
-import { BRAND, LANGUAGES } from './config.js';
+import { BASE_URL, BRAND, LANGUAGES } from './config.js';
 import { initTheme, getTheme, setTheme, logoForTheme } from './ui/theme.js';
 import { initI18n, chooseLang, suggestLang, getLang, t, applyTranslations, onLangChange } from './ui/i18n.js';
 import { el, clear, toast, openDrawer, pickFile, confirmDialog } from './ui/components.js';
 import { loadDataset, loadItinerary, getSetting, setSetting } from './data/db.js';
 import {
-  linkInAddress, fetchLink, saveLinkTrip, saveFileTrip, adoptOldPlan, refreshLinkTrips, listTrips, getTrip, putTrip, deleteTrip,
+  linkInAddress, linkInText, fetchLink, saveLinkTrip, saveFileTrip, adoptOldPlan, refreshLinkTrips, listTrips, getTrip, putTrip, deleteTrip,
   activeTrip, setActiveTrip, tripTitle,
 } from './data/trips.js';
 import { isExpired, noteText, countryName, validateClientFile } from './data/schema.js';
@@ -30,6 +30,10 @@ import { createFilters } from './filters/filters.js';
 import { buildOfflineSection, hydratePacks } from './offline/packs.js';
 
 const root = document.getElementById('app');
+
+/** The day this version was built (vite.config.js); shown small, to tell an old copy from a new one. */
+const APP_BUILD = typeof __APP_BUILD__ === 'string' ? __APP_BUILD__ : 'dev';
+const versionLine = () => el('p', { class: 'app-version', 'data-app-version': APP_BUILD, text: `Version ${APP_BUILD}` });
 
 /** Welcome intro text — agency-edited (content.json) with the i18n default as fallback. */
 function welcomeIntroEl() {
@@ -68,20 +72,89 @@ function renderWelcome() {
       langRow,
     ]),
     welcomeIntroEl(),
-    el('div', { class: 'welcome__actions' }, [importButton()]),
+    el('div', { class: 'welcome__actions' }, [...pasteLinkParts(), importButton()]),
+    versionLine(),
   ]);
   clear(root).append(view);
   applyTranslations(view);
 }
 
+/** Open the trip of a link: the address takes it and the app starts again with it. */
+function goToLink(link) {
+  history.replaceState(null, '', `${location.pathname}${location.search}#t=${link.file}.${link.key}`);
+  location.reload();
+}
+
 /**
- * The single welcome-screen import button. One document now: it auto-detects a
- * recommendation list, a trip itinerary, or the combined file from Roxy admin.
+ * "Paste my link": the way in when the app was opened without the link from the email,
+ * above all from a Home Screen icon that knows no trip (on an iPhone such an icon has its
+ * own storage, so what the browser knows is not there). The button reads the clipboard;
+ * where the phone does not allow that, a box to paste into appears instead.
+ */
+function pasteLinkParts() {
+  const use = (text, complain) => {
+    const link = linkInText(text);
+    if (link) goToLink(link);
+    else if (complain) toast(t('welcome.pasteBad'), 'error');
+    return !!link;
+  };
+  const field = el('input', {
+    type: 'text',
+    inputmode: 'url',
+    autocomplete: 'off',
+    autocapitalize: 'off',
+    autocorrect: 'off',
+    spellcheck: 'false',
+    'data-paste-field': true,
+    'data-i18n-placeholder': 'welcome.pasteField',
+    'data-i18n-aria-label': 'welcome.pasteField',
+    onpaste: (e) => {
+      const text = e.clipboardData?.getData('text') || '';
+      if (linkInText(text)) {
+        e.preventDefault();
+        use(text, false);
+      }
+    },
+    onkeydown: (e) => {
+      if (e.key === 'Enter') use(field.value, true);
+    },
+  });
+  const manual = el('div', { class: 'welcome__manual hidden', 'data-paste-manual': true }, [
+    el('p', { class: 'muted', 'data-i18n': 'welcome.pasteHelp' }),
+    el('div', { class: 'welcome__manual-row' }, [
+      field,
+      el('button', { class: 'btn', 'data-i18n': 'welcome.open', 'data-paste-open': true, onclick: () => use(field.value, true) }),
+    ]),
+  ]);
+  const btn = el('button', {
+    class: 'btn btn--primary',
+    'data-i18n': 'welcome.paste',
+    'data-paste-link': true,
+    onclick: async () => {
+      let text = '';
+      try {
+        text = (await navigator.clipboard?.readText?.()) || '';
+      } catch {
+        // Not allowed here (or the person closed the phone's "Paste" bubble): the box takes it.
+      }
+      if (use(text, false)) return;
+      manual.classList.remove('hidden');
+      field.focus();
+      if (text.trim()) toast(t('welcome.pasteBad'), 'error');
+    },
+  });
+  return [btn, manual];
+}
+
+/**
+ * "I received a file instead": the emailed file, for a client who got no link. It
+ * auto-detects a recommendation list, a trip itinerary, or the combined file.
  */
 function importButton() {
   const btn = el('button', {
-    class: 'btn btn--primary',
-    'data-i18n': 'welcome.importPlan',
+    class: 'welcome__file',
+    'data-import-file': true,
+    'data-i18n': 'welcome.fileInstead',
     onclick: async () => {
       const file = await pickFile('.json,application/json');
       if (!file) return;
@@ -93,7 +166,7 @@ function importButton() {
       } else {
         toast(errors[0] || t('welcome.badFile'), 'error');
         btn.disabled = false;
-        btn.textContent = t('welcome.importPlan');
+        btn.textContent = t('welcome.fileInstead');
       }
     },
   });
@@ -144,6 +217,18 @@ function renderLinkProblem(status, retry, trip = null, others = []) {
     status === 'gone' ? el('p', { class: 'muted' }, [el('a', { class: 'popup__link', href: `mailto:${email}`, text: email })]) : null,
     status === 'offline' ? el('button', { class: 'btn btn--primary', text: t('link.retry'), onclick: retry }) : null,
     ...otherTripButtons(trip, others),
+    // Not stuck here: the welcome page takes another link (pasted from the email).
+    status !== 'offline'
+      ? el('button', {
+          class: 'btn btn--ghost',
+          'data-other-link': true,
+          text: t('link.other'),
+          onclick: () => {
+            history.replaceState(null, '', location.pathname + location.search);
+            renderWelcome();
+          },
+        })
+      : null,
   ].filter(Boolean));
   clear(root).append(view);
 }
@@ -160,6 +245,34 @@ function renderLoading() {
 // iPhone / Android: the tip to put the map on the Home Screen (once dismissed, gone).
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isAndroid = () => /Android/i.test(navigator.userAgent);
+// Apple's browsers: every browser on an iPhone or iPad, and Safari on a Mac.
+const isApple = () => isIOS() || /^Apple/.test(navigator.vendor || '');
+
+/**
+ * The app manifest is linked from here, not from index.html, and only where it helps.
+ *
+ * On an iPhone (seen on iOS 26) a page that has a manifest gets the MANIFEST's start
+ * address in its Home Screen icon: the app's plain address, without the client's link.
+ * The icon opens an app with its own, empty storage, so it knew no trip and showed the
+ * welcome page. Taking the manifest out once the page had loaded (as this file did
+ * before) did not prevent that. With no manifest at all, the icon keeps the address of
+ * the page, link included, and opens the client's places. So Apple's browsers never get
+ * one (the "apple-…" tags in index.html give the icon its name and the app look), and
+ * no page opened with a link gets one.
+ */
+function linkManifest() {
+  if (isApple() || linkInAddress() || document.querySelector('link[rel="manifest"]')) return;
+  document.head.append(el('link', { rel: 'manifest', href: `${BASE_URL}manifest.webmanifest` }));
+}
+
+/** The address carries the shown trip's link, so an icon saved from this page opens this trip. */
+function keepLinkInAddress(trip) {
+  if (trip?.source !== 'link' || !trip.file || !trip.key) return;
+  const hash = `#t=${trip.file}.${trip.key}`;
+  if (location.hash === hash) return;
+  history.replaceState(null, '', location.pathname + location.search + hash);
+  document.querySelector('link[rel="manifest"]')?.remove();
+}
 const standalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone === true;
 async function installTip(trip) {
   if (!trip || trip.source !== 'link' || standalone() || !(isIOS() || isAndroid())) return null;
@@ -433,6 +546,7 @@ async function openSettings(dataset, itinerary, baseLayers, trip = null) {
       body.append(el('div', { class: 'section' }, [el('h3', { 'data-i18n': 'settings.disclaimer' }), box]));
     }
 
+    body.append(versionLine());
     bodyWrap.replaceChildren(body);
     applyTranslations(bodyWrap);
   }
@@ -583,6 +697,7 @@ async function startMap(dataset, itinerary, trip = null) {
 async function showActive() {
   const trip = await activeTrip();
   if (!trip) return renderWelcome();
+  keepLinkInAddress(trip);
   const hasPlaces = trip.dataset && Array.isArray(trip.dataset.points);
   if (hasPlaces || trip.itinerary) await startMap(hasPlaces ? trip.dataset : null, trip.itinerary || null, trip);
   else renderWelcome();
@@ -590,8 +705,6 @@ async function showActive() {
 
 /** Opened with a client link: fetched (first time) or shown from this phone. */
 async function openLink(link) {
-  // The Home Screen keeps this address (with the link) when there is no app manifest.
-  document.querySelector('link[rel="manifest"]')?.remove();
   const id = `link-${link.file}`;
   const here = await getTrip(id);
   if (here) {
@@ -637,6 +750,7 @@ function embedDataset() {
 }
 
 async function main() {
+  linkManifest(); // first, before anything is awaited
   initTheme();
   await initI18n();
   await loadContent(); // agency-editable welcome/expiry/email text

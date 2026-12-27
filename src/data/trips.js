@@ -21,6 +21,31 @@ export function linkInAddress(hash = location.hash) {
   return m ? { file: m[1], key: m[2] } : null;
 }
 
+// A pasted text is read more freely than the address: the link may sit inside a sentence,
+// be wrapped by an email program (percent-encoded) or be broken over two lines.
+const TEXT_LINK_RE = /[#&]t=([A-Za-z0-9_-]{16,40})\.([A-Za-z0-9_-]{43})/;
+
+/** The link inside a text someone pasted, if any: { file, key }. */
+export function linkInText(text) {
+  const tries = [String(text || '')];
+  for (let i = 0; i < 2; i++) {
+    const last = tries[tries.length - 1];
+    let decoded = last;
+    try {
+      decoded = decodeURIComponent(last);
+    } catch {
+      break; // a stray "%" in the text: keep what we have
+    }
+    if (decoded === last) break;
+    tries.push(decoded);
+  }
+  for (const s of [...tries, ...tries.map((x) => x.replace(/\s+/g, ''))]) {
+    const m = s.match(TEXT_LINK_RE);
+    if (m) return { file: m[1], key: m[2] };
+  }
+  return null;
+}
+
 const fromB64 = (s) => {
   let b = s.replace(/-/g, '+').replace(/_/g, '/');
   while (b.length % 4) b += '=';
